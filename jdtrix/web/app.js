@@ -20,8 +20,9 @@ const ICONS = {
   posts: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h4"/>', brand: '<path d="M4 12V5a1 1 0 0 1 1-1h7l8 8-8 8z"/><circle cx="8.5" cy="8.5" r="1"/>',
   link: '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>', pulse: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
   gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>', plus: '<path d="M12 5v14M5 12h14"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  help: '<circle cx="12" cy="12" r="8.5"/><path d="M9.7 9.5a2.4 2.4 0 1 1 3.3 2.2c-.7.3-1 .8-1 1.600M12 16.400v.1"/>',
   left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', moon: '<path d="M20 14A8 8 0 1 1 10 4a6.5 6.5 0 0 0 10 10z"/>', up: '<path d="M12 16V5M7 10l5-5 5 5M5 19h14"/>',
-  wand: '<path d="M4 20L15 9M17 3v4M15 5h4M20 11v3M18.5 12.500h3"/>', facebook: '<path fill="currentColor" stroke="none" d="M13.6 21v-7.600h2.700l.5-3.200h-3.200V8.200c0-.9.400-1.700 1.800-1.700h1.500V3.700S15.700 3.500 14.400 3.500c-2.700 0-4.200 1.600-4.200 4.300v2.400H7.300v3.200h2.900V21z"/>',
+  wand: '<path d="M4 20L15 9M17 3v4M15 5h4M20 11v3M18.5 12.500h3"/>', facebook: '<path fill="currentColor" stroke="none" d="M13.6 21v-7.600h2.700l.5-3.200h-3.200V8.200c0-.9.4-1.7 1.8-1.700h1.500V3.700S15.7 3.5 14.4 3.500c-2.7 0-4.2 1.6-4.2 4.300v2.400H7.300v3.200h2.900V21z"/>',
   instagram: '<rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.5" cy="7.5" r=".6"/>', fit: '<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/>', film: '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/>'
 };
 function icon(n) { const t = document.createElement('template'); t.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`; return t.content.firstChild; }
@@ -67,7 +68,7 @@ function ask(head, text, yes, fn, danger) {
 }
 
 /* ---------- shell ---------- */
-const VIEWS = { overview: ['Overview', 'home', overview], calendar: ['Calendar', 'cal', calendar], posts: ['Posts', 'posts', posts], brands: ['Brands', 'brand', brands], accounts: ['Accounts', 'link', accounts], activity: ['Activity', 'pulse', activity], settings: ['Settings', 'gear', settings] };
+const VIEWS = { overview: ['Overview', 'home', overview], calendar: ['Calendar', 'cal', calendar], posts: ['Posts', 'posts', posts], brands: ['Brands', 'brand', brands], accounts: ['Accounts', 'link', accounts], activity: ['Activity', 'pulse', activity], settings: ['Settings', 'gear', settings], help: ['Help', 'help', help] };
 const route = () => location.hash.slice(2) || 'overview', go = r => { location.hash = '#/' + r; };
 async function refresh(force) {
   const s = await call('GET', '/api/state'), key = JSON.stringify({ ...s, now: 0 });
@@ -88,7 +89,7 @@ function shell() {
 function render() {
   if (!S) return; shell();
   const r = route(), m = $('#main');
-  if (!S.brands.length && !['settings', 'brands', 'accounts'].includes(r)) { m.replaceChildren(welcome()); return; }
+  if (!S.brands.length && !['settings', 'brands', 'accounts', 'help'].includes(r)) { m.replaceChildren(welcome()); return; }
   document.title = (VIEWS[r]?.[0] || 'New post') + ' · Jdtrix';
   if (r === 'compose') { draft ? composer(m) : compose(); return; }
   m.replaceChildren(...[(VIEWS[r] || VIEWS.overview)[2]()].flat());
@@ -109,7 +110,7 @@ function welcome() {
   return h('div', { class: 'hello' }, h('h1', {}, 'Your posts, planned and published from your own computer.'),
     h('p', {}, 'Design a post, pick a time, and Jdtrix sends it to Facebook and Instagram. Your accounts and files stay on this computer.'),
     h('div', { class: 'row wrap' }, btn('Create your brand', () => brandForm(), 'primary'), btn('Explore with a sample brand', act(async () => { await call('POST', '/api/sample'); await refresh(true); }))),
-    h('p', { class: 'small' }, 'Practice mode is on, so nothing can go online until you choose to go live.'));
+    h('p', { class: 'small' }, 'Practice mode is on, so nothing can go online until you choose to go live. ', h('a', { href: '#/help' }, 'How Jdtrix works')));
 }
 function overview() {
   const now = Date.now(), up = S.posts.filter(p => p.status === 'scheduled').sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at)), bad = S.posts.filter(p => p.status === 'attention');
@@ -251,7 +252,7 @@ function accounts() {
   const connect = act(async () => { const { url } = await call('POST', '/api/meta/connect'); window.open(url, '_blank', 'noopener'); connecting(); });
   const real = S.channels.filter(c => !c.demo);
   const copy = h('div', { class: 'row wrap', style: 'margin-top:8px' }, h('code', {}, S.redirect_uri), btn('Copy', act(async () => { await navigator.clipboard.writeText(S.redirect_uri); toast('Address copied'); }), 'sm'));
-  const setup = h('details', { class: 'card pad', open: !S.meta_ready }, h('summary', { style: 'cursor:pointer;font-weight:620;font-size:16px' }, S.meta_ready ? 'Your Meta app' : 'Set up your own Meta app'), h('p', { class: 'soft', style: 'margin:6px 0 18px' }, 'Meta requires an app for publishing. Yours is free, belongs to you, and is only set up once. It takes about 15 minutes.'),
+  const setup = h('details', { class: 'card pad', open: !S.meta_ready }, h('summary', { style: 'cursor:pointer;font-weight:620;font-size:16px' }, S.meta_ready ? 'Your Meta app' : 'Set up your own Meta app'), h('p', { class: 'soft', style: 'margin:6px 0 18px' }, 'Meta requires an app for publishing. Yours is free, belongs to you, and is only set up once. It takes about 15 minutes. ', h('a', { href: '#/help' }, 'Read the full guide')),
     h('ol', { class: 'steps' }, h('li', {}, h('div', {}, h('h3', {}, 'Create the app'), h('p', { class: 'soft' }, 'Open ', ext('Meta for Developers', 'https://developers.facebook.com/apps/'), ', choose Create app, and pick the business type. Add the use cases for managing Pages and for Instagram content.'))),
       h('li', {}, h('div', {}, h('h3', {}, 'Allow Jdtrix to receive the sign-in'), h('p', { class: 'soft' }, 'In Facebook Login settings, add this address to Valid OAuth Redirect URIs:'), copy)),
       h('li', {}, h('div', { class: 'stack' }, h('div', {}, h('h3', {}, 'Paste the app details'), h('p', { class: 'soft' }, 'Find them under App settings, Basic. The secret is kept in this computer’s password store.')), h('div', { class: 'row wrap', style: 'align-items:flex-start' }, h('div', { class: 'grow' }, field('App ID', h('input', { inputmode: 'numeric', autocomplete: 'off', ...bind('app_id') }))), h('div', { class: 'grow' }, field('App secret', h('input', { type: 'password', autocomplete: 'new-password', placeholder: S.meta_ready ? 'Saved' : '', ...bind('app_secret') })))), field('Login configuration ID (optional)', h('input', { inputmode: 'numeric', ...bind('config_id') }), 'Only if your app uses Facebook Login for Business.'), h('div', {}, btn('Save app details', act(async () => { await call('PUT', '/api/meta/app', app); toast('App details saved'); await refresh(true); }), 'primary')))),
@@ -274,6 +275,38 @@ function settings() {
     row('Latest acceptable delay', 'If the computer was off, posts later than this are marked as missed instead of going out.', h('select', { 'aria-label': 'Latest acceptable delay', style: 'width:140px', value: st.late_minutes, onchange: act(e => setting({ late_minutes: +e.target.value })) }, [[30, '30 minutes'], [120, '2 hours'], [360, '6 hours'], [1440, '1 day']].map(([v, t]) => h('option', { value: v }, t))))),
     h('section', { class: 'card' }, h('div', { class: 'top' }, h('h2', {}, 'Your data')), row('Backup', 'Posts, brands and images in one file. Sign-ins are not included.', h('a', { class: 'btn', href: '/api/backup', download: '' }, 'Download backup')), row('Location', 'Stored only on this computer.', h('code', {}, S.data_dir))),
     h('p', { class: 'note' }, 'Posts go out only while this computer is on and Jdtrix is running.'))];
+}
+
+/* ---------- help ---------- */
+function help() {
+  const ul = (...x) => h('ul', {}, x.map(i => h('li', {}, i))), ol = (...x) => h('ol', {}, x.map(i => h('li', {}, i))), p = (...x) => h('p', {}, x), b = t => h('b', {}, t), to = (t, r) => h('a', { href: '#/' + r }, t);
+  const table = rows => h('dl', {}, rows.map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]));
+  const topics = [
+    ['Getting started', [ol(['Add your business in ', to('Brands', 'brands'), ': name, colours, logo and usual posting time.'], ['Connect Facebook and Instagram in ', to('Accounts', 'accounts'), ', then choose a brand for each account.'], ['Click ', b('New post'), ', write it, and choose ', b('Schedule'), '.'], ['When a practice post looks right, choose ', b('Go live'), '.']),
+      p('Jdtrix starts in practice mode. Posts go through the whole schedule, but nothing goes online until you go live.')]],
+    ['Connect Facebook and Instagram', [p('You need a Facebook Page you manage. For Instagram you also need a professional account linked to that Page. Meta’s screens change now and then, so labels may differ slightly.'),
+      ol(['Open ', ext('Meta for Developers', 'https://developers.facebook.com/apps/'), ' and choose ', b('Create app'), '. Pick the business type, and add the use cases for managing Pages and for Instagram content.'],
+        ['Include these permissions: ', h('code', {}, 'pages_show_list, pages_read_engagement, pages_manage_posts, business_management, instagram_basic, instagram_content_publish'), '.'],
+        ['In the app’s Facebook Login settings, add this to Valid OAuth Redirect URIs: ', h('code', {}, S.redirect_uri), '. It must match exactly.'],
+        ['Copy the App ID and App secret from App settings, Basic, into ', to('Accounts', 'accounts'), ' and save. Never share the secret.'],
+        ['Click ', b('Connect Facebook and Instagram'), '. Tick every Page and every Instagram account you want to use, including ones you connected before. Anything left out loses access.'],
+        'Your browser may warn that the localhost page is not private. Choose Advanced, then Proceed, or paste the page’s full address into Jdtrix.',
+        ['Back in Accounts, choose a brand for each account and click ', b('Test'), '.'], 'Switch the Meta app to Live. Until then, only people with a role on the app can see its posts.')]],
+    ['Is it safe?', [p('You sign in on Facebook’s own site, so Jdtrix never sees your password. Facebook sends your browser back to Jdtrix on this computer with a one-time code, and Jdtrix swaps it for access to your Pages.'),
+      ul('Access is kept in this computer’s password store, not in a file.', 'Facebook never connects to your computer. Jdtrix makes every connection outwards.', 'Other devices cannot open Jdtrix. Sign in from a browser on this same computer.', 'For Instagram images, Jdtrix first uploads an unpublished photo to your linked Page, because Instagram has to download it from a web address.')]],
+    ['Make a post', [ol(['Click ', b('New post'), ', then choose the brand, the accounts, and the date and time.'], ['Add up to 10 images or one MP4 video. Use the arrows on the images to change their order.'], 'Write the caption and hashtags. The preview updates as you type.', ['Choose ', b('Schedule'), ', ', b('Publish now'), ' or ', b('Save draft'), '.']),
+      ul('Instagram always needs an image or a video, and allows 2,200 characters and 30 hashtags.', ['If an image is too tall or wide for Instagram, use the ', b('Fit for Instagram'), ' button on it. Nothing is cropped.'], 'On Instagram, a video is published as a Reel.', 'Images can be up to 30 MB and videos up to 300 MB.')]],
+    ['Design an image', [ol(['In a post, click ', b('Design an image'), '.'], 'Write a headline, then pick a style and a shape.', ['For a carousel, click ', b('Add a slide'), ' for each point.'], ['Click ', b('Add to post'), '.']), p('Colours, logo and website come from the brand. Design text works with Latin letters only; captions can use any language.')]],
+    ['Change, move or delete a post', [ul(['Click a post in ', to('Posts', 'posts'), ' or ', to('Calendar', 'calendar'), ' to open it.'], 'Drag a scheduled post to another day to move it. The time stays the same.', 'A post that has already been sent can’t be edited. Duplicate it to make a new version.', 'Deleting a published post removes it from Jdtrix only. Delete it on Facebook or Instagram as well if you want it gone.')]],
+    ['What each status means', [table([['Draft', 'Saved, not scheduled.'], ['Scheduled', 'Waiting for its time.'], ['Sending', 'Being sent, or being checked after the connection dropped.'], ['Published', 'Online. Open the post for its link.'], ['Practice run', 'Went through the schedule in practice mode. It was not posted.'], ['Needs attention', 'It failed or was missed on at least one account. Open it to see why and to send it again.']]),
+      p('If the connection drops halfway, Jdtrix looks on the account to see whether the post is there. It never sends it again by itself.')]],
+    ['When something goes wrong', [table([['Missed', ['Jdtrix was closed or the computer was off. Posts later than the limit in ', to('Settings', 'settings'), ' are not sent. Open the post and choose Send now.']], ['Lost access', 'Click Connect again and tick every Page and Instagram account.'], ['URL blocked, or invalid redirect', 'The redirect address in your Meta app does not match the one shown above.'], ['No Instagram account appears', 'Make it a professional account, link it to the Page, then connect again.'], ['Others can’t see the post', 'Your Meta app is still in development mode. Switch it to Live.'], ['No password store (Linux)', 'Install and unlock GNOME Keyring or KWallet.'], ['Jdtrix does not open', ['Start it again with ', h('code', {}, 'start.bat'), ' on Windows or ', h('code', {}, './start.sh'), ' on Mac and Linux.']]]),
+      p('Still stuck? ', ext('Report a problem', 'https://github.com/jayanth285/Jdtrix/issues'), '. That page is public, so leave out secrets and private details.')]],
+    ['Keep it running, back up and update', [ul('Posts go out only while this computer is on, online and awake, and Jdtrix is running. Closing its window stops it.', ['Download a backup in ', to('Settings', 'settings'), '. Sign-ins are not included.'], ['To restore, close Jdtrix and unpack the backup into ', h('code', {}, S.data_dir), '. This replaces what is there.'], ['To update, close Jdtrix, download the latest version from ', ext('GitHub', 'https://github.com/jayanth285/Jdtrix'), ' and start it. Your posts and settings are stored separately, so they stay.'])]]
+  ];
+  return [head('Help', 'How to set up Jdtrix and use it every day.'), h('div', { class: 'help' },
+    h('nav', { class: 'toc', 'aria-label': 'Help topics' }, topics.map(([t], i) => h('button', { type: 'button', onclick: () => { const x = $('#help-' + i); x.scrollIntoView({ block: 'start' }); x.focus({ preventScroll: true }); } }, t))),
+    h('div', { class: 'stack gap' }, topics.map(([t, body], i) => h('section', { class: 'card pad guide', id: 'help-' + i, tabindex: '-1' }, h('h2', {}, t), body))))];
 }
 addEventListener('hashchange', () => { render(); $('#main').focus(); scrollTo(0, 0); });
 refresh(true).catch(e => $('#main').replaceChildren(empty('Can’t reach Jdtrix', e.message)));

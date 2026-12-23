@@ -22,7 +22,7 @@ You need [Python 3.11 or newer](https://www.python.org/downloads/).
 | Windows | Double-click `start.bat` |
 | macOS, Linux | Run `./start.sh` |
 
-The first start downloads what Jdtrix needs and then opens http://127.0.0.1:8420. Choose **Explore with a sample brand** to look around without connecting anything.
+The first start downloads what Jdtrix needs and then opens http://127.0.0.1:8420. Choose **Explore with a sample brand** to look around without connecting anything. **Help** in the left menu explains setup, everyday use and common problems.
 
 Posts go out only while the computer is on and Jdtrix is running.
 
