@@ -328,7 +328,7 @@ def create_app(store: Store, vault: Vault, meta: Meta, engine: Engine, hosts: se
 
     @app.get("/files/media/{id_}")
     def media_file(id_: int):
-        return FileResponse(store.media / need("media", id_)["file"], headers={"Cache-Control": "private, max-age=86400, immutable"})
+        return FileResponse(store.media / need("media", id_)["file"], headers={"Cache-Control": "no-store"})
 
     @app.post("/api/media/{id_}/fit")
     def fit(id_: int):

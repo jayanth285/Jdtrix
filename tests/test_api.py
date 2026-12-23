@@ -93,6 +93,10 @@ def test_uploads(kit):
     assert not list(kit.store.media.glob("*.part")); assert c.get("/files/media/..%2F..%2Fjdtrix.db").status_code in (404, 422)
 
 
+def test_images_are_never_served_from_an_old_copy(kit):
+    kit.ready(); assert kit.http.get(f"/files/media/{kit.images()[0]}").headers["cache-control"] == "no-store"
+
+
 def test_backup_and_missing_files(kit):
     import zipfile
     kit.ready(); kit.images(); z = zipfile.ZipFile(io.BytesIO(kit.http.get("/api/backup").content))
