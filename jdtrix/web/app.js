@@ -1,0 +1,280 @@
+const $ = s => document.querySelector(s);
+let S = null, seen = '', draft = null, month = new Date(), filter = 'all', brandFilter = 0;
+
+/* ---------- helpers: text always goes in as text, never as HTML ---------- */
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'style') el.style.cssText = v;
+    else if (k === 'value' || k === 'checked' || k === 'muted') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat(9).filter(k => k != null && k !== false));
+  if (tag === 'select' && props && props.value != null) el.value = props.value;
+  return el;
+}
+const ICONS = {
+  home: '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/>', cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M8 3v4M16 3v4"/>',
+  posts: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h4"/>', brand: '<path d="M4 12V5a1 1 0 0 1 1-1h7l8 8-8 8z"/><circle cx="8.5" cy="8.5" r="1"/>',
+  link: '<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>', pulse: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>', plus: '<path d="M12 5v14M5 12h14"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  left: '<path d="M15 5l-7 7 7 7"/>', right: '<path d="M9 5l7 7-7 7"/>', moon: '<path d="M20 14A8 8 0 1 1 10 4a6.5 6.5 0 0 0 10 10z"/>', up: '<path d="M12 16V5M7 10l5-5 5 5M5 19h14"/>',
+  wand: '<path d="M4 20L15 9M17 3v4M15 5h4M20 11v3M18.5 12.500h3"/>', facebook: '<path fill="currentColor" stroke="none" d="M13.6 21v-7.600h2.700l.5-3.200h-3.200V8.200c0-.9.400-1.700 1.800-1.700h1.500V3.700S15.700 3.500 14.400 3.500c-2.700 0-4.200 1.600-4.200 4.300v2.400H7.300v3.200h2.900V21z"/>',
+  instagram: '<rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.6"/><circle cx="16.5" cy="7.5" r=".6"/>', fit: '<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/>', film: '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/>'
+};
+function icon(n) { const t = document.createElement('template'); t.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n]}</svg>`; return t.content.firstChild; }
+const btn = (text, onclick, cls = '', ic) => h('button', { type: 'button', class: 'btn ' + cls, onclick }, ic && icon(ic), text);
+const ibtn = (label, ic, onclick, cls = '') => h('button', { type: 'button', class: 'btn icon sm quiet ' + cls, 'aria-label': label, title: label, onclick }, icon(ic));
+const field = (label, input, hint) => h('label', { class: 'f' }, label, input, hint && h('small', {}, hint));
+function toast(text, bad) { const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, text); $('#toasts').append(t); setTimeout(() => t.remove(), bad ? 8000 : 3500); }
+async function call(method, url, data, raw) {
+  const o = { method, headers: { 'X-Jdtrix': '1' } };
+  if (data instanceof Blob) { o.body = data; o.headers['Content-Type'] = data.type || 'application/octet-stream'; }
+  else if (data !== undefined) { o.body = JSON.stringify(data); o.headers['Content-Type'] = 'application/json'; }
+  let r;
+  try { r = await fetch(url, o); } catch { throw new Error('Jdtrix is not running. Start it again, then reload this page.'); }
+  if (!r.ok) {
+    const d = (await r.json().catch(() => ({}))).detail;
+    throw new Error(Array.isArray(d) ? d.map(e => `${e.loc.at(-1).toString().replaceAll('_', ' ')}: ${e.msg}`).join('. ') : d || `Something went wrong (${r.status})`);
+  }
+  return raw ? r : r.json();
+}
+const act = fn => async e => {      // buttons: disabled while working, errors shown
+  const b = e?.currentTarget; if (b) b.disabled = true;
+  try { await fn(e); } catch (x) { toast(x.message, true); } finally { if (b) b.disabled = false; }
+};
+const brand = id => S.brands.find(b => b.id === id), chan = id => S.channels.find(c => c.id === id);
+const fmt = (d, o) => new Intl.DateTimeFormat(undefined, o).format(new Date(d));
+const day = d => fmt(d, { weekday: 'short', day: 'numeric', month: 'short' }), time = d => fmt(d, { hour: 'numeric', minute: '2-digit' }), when = d => d ? `${day(d)}, ${time(d)}` : 'No date';
+const same = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+const local = d => { d = new Date(d); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
+const title = p => p.title || p.caption.split('\n')[0] || 'Untitled post';
+const STATUS = { draft: ['Draft', ''], scheduled: ['Scheduled', 'info'], publishing: ['Sending', 'warn'], published: ['Published', 'ok'], practice: ['Practice run', 'info'], attention: ['Needs attention', 'bad'] };
+const DSTATUS = { queued: ['Waiting', 'info'], publishing: ['Sending', 'warn'], published: ['Published', 'ok'], simulated: ['Practice run, not posted', 'info'], failed: ['Failed', 'bad'], missed: ['Missed', 'bad'], unsure: ['Checking', 'warn'] };
+const pill = ([t, c]) => h('span', { class: 'pill ' + c }, t);
+const thumb = (p, sq) => { const m = p.media[0]; return !m ? h('span', { class: 'thumb' + (sq ? ' sq' : '') }, icon('posts')) : m.kind === 'video' ? h('span', { class: 'thumb' }, icon('film')) : h('img', { class: 'thumb', src: `/files/media/${m.id}`, alt: '', loading: 'lazy' }); };
+const kinds = p => [...new Set((p.deliveries.length ? p.deliveries.map(d => d.kind) : p.channel_ids.map(i => chan(i)?.kind)).filter(Boolean))].map(k => icon(k));
+
+function dialog(head, body, foot, wide) {
+  const d = h('dialog', { class: wide ? 'wide' : '', 'aria-label': head, onclose: () => { d.remove(); render(); } },
+    h('div', { class: 'dh' }, h('h2', {}, head), ibtn('Close', 'x', () => d.close())), h('div', { class: 'db' }, body), foot && h('div', { class: 'df' }, foot));
+  document.body.append(d); d.showModal(); return d;
+}
+function ask(head, text, yes, fn, danger) {
+  const d = dialog(head, h('p', {}, text), [btn('Cancel', () => d.close()), btn(yes, act(async () => { await fn(); d.close(); }), danger ? 'danger' : 'primary')]);
+}
+
+/* ---------- shell ---------- */
+const VIEWS = { overview: ['Overview', 'home', overview], calendar: ['Calendar', 'cal', calendar], posts: ['Posts', 'posts', posts], brands: ['Brands', 'brand', brands], accounts: ['Accounts', 'link', accounts], activity: ['Activity', 'pulse', activity], settings: ['Settings', 'gear', settings] };
+const route = () => location.hash.slice(2) || 'overview', go = r => { location.hash = '#/' + r; };
+async function refresh(force) {
+  const s = await call('GET', '/api/state'), key = JSON.stringify({ ...s, now: 0 });
+  S = s;
+  const typing = !force && $('#main').contains(document.activeElement) && document.activeElement.matches('input,textarea,select');
+  if ((key !== seen && !typing) || force) { seen = key; if (!$('dialog') && (force || route() !== 'compose')) render(); else shell(); }
+}
+function shell() {
+  const r = route(), bad = S.posts.filter(p => p.status === 'attention').length, lost = S.channels.filter(c => c.status !== 'connected').length;
+  const mode = S.settings.paused ? 'paused' : S.settings.practice ? 'practice' : 'on';
+  $('#side').replaceChildren(h('div', { class: 'logo' }, h('img', { src: 'mark.svg', alt: '' }), 'Jdtrix'), btn('New post', () => compose(), 'primary', 'plus'),
+    ...Object.entries(VIEWS).map(([k, [t, i]]) => h('a', { class: 'nav', href: '#/' + k, 'aria-current': r === k && 'page' }, icon(i), t, k === 'posts' && bad ? h('span', { class: 'count' }, bad) : k === 'accounts' && lost ? h('span', { class: 'count' }, lost) : null)),
+    h('div', { class: 'foot' }, h('div', { class: 'live ' + mode }, h('i'), { on: 'Publishing is on', practice: 'Practice mode', paused: 'Publishing paused' }[mode]),
+      h('div', { class: 'row between' }, h('span', { class: 'small soft' }, 'Version ' + S.version), ibtn('Switch light or dark', 'moon', () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; document.documentElement.dataset.theme = t; localStorage.setItem('theme', t); }))));
+  $('#banner').replaceChildren(...(S.settings.paused ? [h('div', { class: 'warn' }, 'Publishing is paused. Nothing will be sent.', h('button', { onclick: act(() => setting({ paused: false })) }, 'Resume'))]
+    : S.settings.practice && S.brands.length ? [h('div', {}, 'Practice mode: posts run through the full schedule, but nothing goes online.', h('button', { onclick: goLive }, 'Go live'))] : []));
+}
+function render() {
+  if (!S) return; shell();
+  const r = route(), m = $('#main');
+  if (!S.brands.length && !['settings', 'brands', 'accounts'].includes(r)) { m.replaceChildren(welcome()); return; }
+  document.title = (VIEWS[r]?.[0] || 'New post') + ' · Jdtrix';
+  if (r === 'compose') { draft ? composer(m) : compose(); return; }
+  m.replaceChildren(...[(VIEWS[r] || VIEWS.overview)[2]()].flat());
+}
+async function setting(o) { await call('PUT', '/api/settings', o); await refresh(true); }
+function goLive() {
+  const n = S.posts.filter(p => p.deliveries.some(d => d.status === 'queued' && !chan(d.channel_id)?.demo)).length;
+  if (!S.channels.some(c => !c.demo && c.status === 'connected')) { toast('Connect your Facebook or Instagram account first.', true); go('accounts'); return; }
+  ask('Go live?', `Posts will be published for real on your connected accounts.${n ? ` ${n} scheduled post${n > 1 ? 's' : ''} will go out at the planned time.` : ''}`, 'Go live', () => setting({ practice: false }));
+}
+const head = (t, sub, ...right) => h('div', { class: 'head' }, h('div', {}, h('h1', {}, t), sub && h('p', {}, sub)), h('div', { class: 'row wrap' }, right));
+const empty = (t, p, b) => h('div', { class: 'empty' }, h('h2', {}, t), h('p', {}, p), b);
+const line = p => h('button', { class: 'item', onclick: () => detail(p.id) }, thumb(p), h('span', { class: 'grow' }, h('b', {}, title(p)),
+  h('span', { class: 'row small soft' }, h('i', { class: 'dot', style: `background:${brand(p.brand_id).primary_color}` }), `${brand(p.brand_id).name} · ${when(p.scheduled_at)}`)), h('span', { class: 'row soft' }, kinds(p)), pill(STATUS[p.status]));
+
+/* ---------- pages ---------- */
+function welcome() {
+  return h('div', { class: 'hello' }, h('h1', {}, 'Your posts, planned and published from your own computer.'),
+    h('p', {}, 'Design a post, pick a time, and Jdtrix sends it to Facebook and Instagram. Your accounts and files stay on this computer.'),
+    h('div', { class: 'row wrap' }, btn('Create your brand', () => brandForm(), 'primary'), btn('Explore with a sample brand', act(async () => { await call('POST', '/api/sample'); await refresh(true); }))),
+    h('p', { class: 'small' }, 'Practice mode is on, so nothing can go online until you choose to go live.'));
+}
+function overview() {
+  const now = Date.now(), up = S.posts.filter(p => p.status === 'scheduled').sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at)), bad = S.posts.filter(p => p.status === 'attention');
+  const wk = up.filter(p => new Date(p.scheduled_at) - now < 7 * 864e5).length, pub = S.posts.filter(p => p.deliveries.some(d => d.status === 'published' && now - new Date(d.done_at) < 30 * 864e5)).length;
+  const stat = (n, t, f, c) => h('a', { href: '#/posts', class: c, onclick: () => { filter = f; } }, h('b', { class: 'num' }, n), h('span', { class: 'soft' }, t));
+  const todo = [!S.channels.some(c => !c.demo) && ['Connect Facebook and Instagram', 'Link your own accounts so posts can be published.', 'accounts'], S.channels.some(c => !c.demo && c.status === 'connected' && !c.brand_id) && ['Link your accounts to a brand', 'Each account publishes for one brand.', 'accounts'], S.channels.some(c => c.status !== 'connected') && ['Reconnect an account', 'One or more accounts have lost access.', 'accounts']].filter(Boolean);
+  return [head('Overview', fmt(now, { weekday: 'long', day: 'numeric', month: 'long' })),
+    h('div', { class: 'card stats' }, stat(wk, 'Going out in 7 days', 'scheduled'), stat(S.posts.filter(p => p.status === 'draft').length, 'Drafts', 'draft'), stat(pub, 'Published in 30 days', 'published'), stat(bad.length, 'Need attention', 'attention', bad.length ? 'bad' : '')),
+    h('div', { class: 'two' }, h('div', { class: 'stack gap' },
+      bad.length ? h('section', { class: 'card' }, h('div', { class: 'top' }, h('h2', {}, 'Needs attention')), bad.slice(0, 5).map(line)) : null,
+      h('section', { class: 'card' }, h('div', { class: 'top' }, h('h2', {}, 'Coming up'), h('a', { href: '#/calendar' }, 'Open calendar')), up.length ? up.slice(0, 7).map(line) : empty('Nothing scheduled', 'Write a post and choose when it goes out.', btn('New post', () => compose(), 'primary')))),
+    h('div', { class: 'stack gap' }, todo.length ? h('section', { class: 'card' }, h('div', { class: 'top' }, h('h2', {}, 'Next steps')), todo.map(([t, d, r]) => h('button', { class: 'item', onclick: () => go(r) }, h('span', { class: 'grow' }, h('b', {}, t), h('span', { class: 'small soft' }, d)), icon('right')))) : null,
+      h('section', { class: 'card' }, h('div', { class: 'top' }, h('h2', {}, 'Recent activity'), h('a', { href: '#/activity' }, 'See all')), S.events.length ? S.events.slice(0, 6).map(event) : empty('Nothing yet', 'What Jdtrix does will be listed here.'))))];
+}
+const event = e => h('div', { class: 'item' }, h('i', { class: 'dot', style: `background:var(--${{ ok: 'ok', error: 'bad', warn: 'warn' }[e.level] || 'info'})` }), h('div', { class: 'grow' }, h('div', {}, e.message), h('div', { class: 'small soft' }, when(e.at))));
+function activity() { return [head('Activity', 'Everything Jdtrix has done, newest first.'), h('section', { class: 'card' }, S.events.length ? S.events.map(event) : empty('Nothing yet', 'Publishing results and account changes will be listed here.'))]; }
+function posts() {
+  const list = S.posts.filter(p => (filter === 'all' || p.status === filter) && (!brandFilter || p.brand_id === brandFilter));
+  return [head('Posts', `${S.posts.length} in total`, brandSelect()),
+    h('div', { class: 'seg', style: 'margin-bottom:16px;flex-wrap:wrap' }, [['all', 'All'], ...Object.entries(STATUS).map(([k, [t]]) => [k, t])].map(([k, t]) => h('button', { 'aria-pressed': String(filter === k), onclick: () => { filter = k; render(); } }, t))),
+    h('section', { class: 'card' }, list.length ? list.map(line) : empty('No posts here', filter === 'all' ? 'Your first post is a click away.' : 'Try another filter.', filter === 'all' && btn('New post', () => compose(), 'primary')))];
+}
+const brandSelect = () => S.brands.length > 1 && h('select', { 'aria-label': 'Brand', style: 'width:auto', value: brandFilter, onchange: e => { brandFilter = +e.target.value; render(); } }, h('option', { value: 0 }, 'All brands'), S.brands.map(b => h('option', { value: b.id }, b.name)));
+function calendar() {
+  const first = new Date(month.getFullYear(), month.getMonth(), 1), start = new Date(first); start.setDate(1 - (first.getDay() + 6) % 7);
+  const weeks = Math.ceil(((first.getDay() + 6) % 7 + new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate()) / 7);
+  const shift = n => { month = new Date(month.getFullYear(), month.getMonth() + n, 1); render(); };
+  const days = Array.from({ length: weeks * 7 }, (_, i) => new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
+  const cell = d => {
+    const list = S.posts.filter(p => p.scheduled_at && same(p.scheduled_at, d) && (!brandFilter || p.brand_id === brandFilter)).sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
+    const el = h('div', { class: `day${d.getMonth() !== month.getMonth() ? ' out' : ''}${same(d, Date.now()) ? ' today' : ''}`, ondragover: e => { e.preventDefault(); el.classList.add('over'); }, ondragleave: () => el.classList.remove('over'),
+      ondrop: act(async e => { e.preventDefault(); el.classList.remove('over'); const p = S.posts.find(x => x.id === +e.dataTransfer.getData('text')); if (!p) return; const t = new Date(p.scheduled_at); t.setFullYear(d.getFullYear(), d.getMonth(), d.getDate()); await call('POST', `/api/posts/${p.id}/move`, { value: t.toISOString() }); toast('Moved to ' + when(t)); await refresh(true); }) },
+      h('div', { class: 'n' }, h('span', {}, d.getDate()), (d >= new Date(new Date().toDateString())) && h('button', { class: 'add', 'aria-label': 'New post on ' + day(d), onclick: () => compose(null, d) }, icon('plus'))),
+      list.map(p => h('button', { class: 'ev ' + p.status, draggable: p.status === 'scheduled' ? 'true' : 'false', title: `${title(p)} · ${STATUS[p.status][0]}`, ondragstart: e => e.dataTransfer.setData('text', p.id), onclick: () => detail(p.id) }, h('i', { class: 'dot', style: `background:${brand(p.brand_id).primary_color}` }), h('span', {}, `${time(p.scheduled_at)} ${title(p)}`))));
+    return el;
+  };
+  return [head(fmt(month, { month: 'long', year: 'numeric' }), 'Drag a scheduled post to another day to move it.', brandSelect(), ibtn('Previous month', 'left', () => shift(-1)), btn('Today', () => { month = new Date(); render(); }, 'sm'), ibtn('Next month', 'right', () => shift(1))),
+    h('section', { class: 'card cal' }, days.slice(0, 7).map(d => h('div', { class: 'dow' }, fmt(d, { weekday: 'short' }))), days.map(cell))];
+}
+function detail(id) {
+  const p = S.posts.find(x => x.id === id), waiting = p.deliveries.length && p.deliveries.every(d => d.status === 'queued');
+  let d; const done = fn => act(async () => { await fn(); d.close(); await refresh(true); });
+  d = dialog(title(p), [h('div', { class: 'row wrap' }, pill(STATUS[p.status]), h('span', { class: 'soft' }, `${brand(p.brand_id).name} · ${when(p.scheduled_at)}`)),
+    p.media.length ? h('div', { class: 'strip' }, p.media.map(m => h('figure', {}, m.kind === 'video' ? h('video', { src: `/files/media/${m.id}`, controls: true }) : h('img', { src: `/files/media/${m.id}`, alt: '' })))) : null,
+    h('p', { style: 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:180px;overflow:auto' }, [p.caption, p.hashtags].filter(Boolean).join('\n\n') || 'No caption'),
+    p.deliveries.map(x => h('div', { class: 'stack note', style: 'gap:8px' }, h('div', { class: 'row' }, icon(x.kind), h('b', { class: 'grow' }, x.name), pill(DSTATUS[x.status])),
+      x.error && h('div', { class: 'small' }, x.error), x.status === 'unsure' && h('div', { class: 'row wrap' }, h('span', { class: 'small grow' }, 'Jdtrix is checking the account. If you can see for yourself:'), btn('It is there', done(() => call('POST', `/api/deliveries/${x.id}/resolve`, { posted: true })), 'sm'), btn('It is not there', done(() => call('POST', `/api/deliveries/${x.id}/resolve`, { posted: false })), 'sm')),
+      h('div', { class: 'row' }, x.url && /^https:\/\/(www\.)?(facebook|instagram)\.com\//.test(x.url) && h('a', { href: x.url, target: '_blank', rel: 'noopener' }, 'View post'),
+        ['failed', 'missed', 'simulated'].includes(x.status) && btn(x.status === 'simulated' ? 'Send again' : 'Send now', done(() => call('POST', `/api/deliveries/${x.id}/retry`)), 'sm'))))],
+    [btn('Delete', () => { d.close(); ask('Delete this post?', p.deliveries.some(x => x.status === 'published') ? 'It is removed from Jdtrix only. The published post stays online.' : 'The post and its files are removed from this computer. This cannot be undone.', 'Delete post', async () => { await call('DELETE', `/api/posts/${id}`); await refresh(true); }, true); }, 'quiet danger'),
+      btn('Duplicate', done(async () => { await call('POST', `/api/posts/${id}/duplicate`); toast('Copied to drafts'); })), !p.locked && btn(waiting ? 'Edit or reschedule' : 'Edit', () => { d.close(); compose(p); }, 'primary')]);
+}
+
+/* ---------- composer ---------- */
+function nextTime(b, on) { const [H, M] = b.post_time.split(':'), t = on ? new Date(on) : new Date(); t.setHours(H, M, 0, 0); if (t <= new Date()) on ? t.setTime(Math.ceil((Date.now() + 9e5) / 9e5) * 9e5) : t.setDate(t.getDate() + 1); return t; }
+function compose(p, on) {
+  if (!S.brands.length) { brandForm(); return; }
+  if (draft?.touched) {      // never throw away unsaved work silently
+    if (!p && !on) { route() === 'compose' ? toast('Save or discard this post first.') : go('compose'); return; }
+    ask('Discard unsaved changes?', `“${draft.title || draft.caption.slice(0, 50) || 'Untitled post'}” has not been saved.`, 'Discard and continue', async () => { draft = null; compose(p, on); }, true); return;
+  }
+  const b = brand(p?.brand_id || brandFilter) || S.brands[0], ok = b => S.channels.filter(c => c.brand_id === b.id && c.status === 'connected').map(c => c.id);
+  draft = p ? { id: p.id, brand_id: p.brand_id, title: p.title, caption: p.caption, hashtags: p.hashtags, media: [...p.media], channels: p.channel_ids.filter(i => chan(i)?.brand_id === p.brand_id), at: new Date(p.scheduled_at || 0) > new Date() ? local(p.scheduled_at) : local(nextTime(b)) }
+    : { id: null, brand_id: b.id, title: '', caption: '', hashtags: b.hashtags, media: [], channels: ok(b), at: local(nextTime(b, on)) };
+  draft.net = 'instagram'; draft.slide = 0;
+  route() === 'compose' ? render() : go('compose');
+}
+function composer(m) {
+  const D = draft, media = h('div', { class: 'stack' }), prev = h('div', { class: 'stack' }), issues = h('div', { 'aria-live': 'polite' }), count = h('small', { class: 'num' });
+  const payload = action => ({ brand_id: D.brand_id, title: D.title, caption: D.caption, hashtags: D.hashtags, media: D.media.map(x => x.id), channels: D.channels, action, at: D.at ? new Date(D.at).toISOString() : null });
+  let timer, ready = false; const changed = () => { if (ready) D.touched = true; drawPreview(); count.textContent = `${[D.caption, D.hashtags].filter(x => x.trim()).join('\n\n').length.toLocaleString()} of 2,200 characters for Instagram`; clearTimeout(timer); timer = setTimeout(check, 350); };
+  const check = async () => { try { const list = await call('POST', '/api/posts/check', payload('draft')); issues.replaceChildren(...(list.length ? [h('div', { class: 'note warn' }, h('ul', {}, list.map(x => h('li', {}, x))))] : [])); } catch { /* shown on save */ } };
+  const upload = act(async e => {
+    for (const f of [...(e.dataTransfer || e.target).files]) { toast(`Adding ${f.name}`); D.media.push(await call('POST', '/api/media', f)); drawMedia(); } if (e.target.value) e.target.value = '';
+  });
+  const pick = h('input', { type: 'file', multiple: true, accept: 'image/png,image/jpeg,image/webp,video/mp4', hidden: true, onchange: upload });
+  const swap = (i, j) => { [D.media[i], D.media[j]] = [D.media[j], D.media[i]]; drawMedia(); };
+  function drawMedia() {
+    const mini = (l, ic, f) => h('button', { type: 'button', title: l, 'aria-label': l, onclick: f }, icon(ic));
+    const box = h('div', { class: 'drop', ondragover: e => { e.preventDefault(); box.classList.add('over'); }, ondragleave: () => box.classList.remove('over'), ondrop: e => { e.preventDefault(); upload(e); } }, btn('Design an image', () => studio(D, () => drawMedia()), 'primary', 'wand'), btn('Upload', () => pick.click(), '', 'up'), h('span', { class: 'small' }, 'or drop images or an MP4 here'));
+    media.replaceChildren(D.media.length ? h('div', { class: 'strip' }, D.media.map((x, i) => h('figure', {}, x.kind === 'video' ? h('video', { src: `/files/media/${x.id}`, muted: true }) : h('img', { src: `/files/media/${x.id}`, alt: `Image ${i + 1}` }),
+      h('div', { class: 'acts' }, i > 0 && mini('Move left', 'left', () => swap(i, i - 1)), x.kind === 'image' && (x.width / x.height < .795 || x.width / x.height > 1.915) && mini('Fit for Instagram', 'fit', act(async () => { D.media[i] = await call('POST', `/api/media/${x.id}/fit`); drawMedia(); })), mini('Remove', 'x', () => { D.media.splice(i, 1); drawMedia(); }), i < D.media.length - 1 && mini('Move right', 'right', () => swap(i, i + 1)))))) : '', box, pick);
+    changed();
+  }
+  function drawPreview() {
+    const b = brand(D.brand_id), c = D.channels.map(chan).find(c => c?.kind === D.net), text = [D.caption, D.hashtags].filter(x => x.trim()).join('\n\n'), n = D.media.length; D.slide = Math.max(0, Math.min(D.slide, n - 1));
+    const x = D.media[D.slide], ig = D.net === 'instagram', words = h('div', { class: 'txt' }, text ? text.split(/(#[\p{L}\p{N}_]+)/u).map(s => s[0] === '#' && s.length > 1 ? h('span', { class: 'tag' }, s) : s) : h('span', { style: 'color:#777' }, 'Your caption will appear here.'));
+    const turn = (d, side) => h('button', { type: 'button', style: side + ':10px', 'aria-label': d < 0 ? 'Previous image' : 'Next image', onclick: () => { D.slide += d; drawPreview(); } }, icon(d < 0 ? 'left' : 'right'));
+    const shot = h('div', { class: 'shot' }, x ? x.kind === 'video' ? h('video', { src: `/files/media/${x.id}`, controls: true }) : h('img', { src: `/files/media/${x.id}`, alt: 'Preview' }) : ig ? 'Add an image or a video' : null, n > 1 && h('span', { class: 'cnt num' }, `${D.slide + 1}/${n}`), D.slide > 0 && turn(-1, 'left'), D.slide < n - 1 && turn(1, 'right'));
+    prev.replaceChildren(h('div', { class: 'row between' }, h('h2', {}, 'Preview'), h('div', { class: 'seg' }, ['instagram', 'facebook'].map(k => h('button', { type: 'button', 'aria-pressed': String(D.net === k), onclick: () => { D.net = k; drawPreview(); } }, icon(k), k === 'instagram' ? 'Instagram' : 'Facebook')))),
+      h('div', { class: 'phone' }, h('div', { class: 'who' }, b.logo ? h('img', { class: 'ava', src: `/files/logo/${b.id}?${b.logo}`, alt: '' }) : h('span', { class: 'ava', style: `background:${b.primary_color};color:#fff` }, b.name[0]), h('span', {}, ig && c ? c.name.replace('@', '') : c?.name || b.name, !ig && h('small', {}, D.at ? when(D.at) : 'Now'))), ig ? [shot, words] : [words, x && shot]), h('p', { class: 'hint' }, 'The look on Facebook and Instagram can differ slightly.'));
+  }
+  const save = action => act(async () => { await call(D.id ? 'PUT' : 'POST', '/api/posts' + (D.id ? '/' + D.id : ''), payload(action)); const at = D.at; draft = null; toast({ draft: 'Draft saved', schedule: 'Scheduled for ' + when(at), now: S.settings.practice ? 'Practice run started' : 'Sending now' }[action]); await refresh(); go(action === 'draft' ? 'posts' : 'overview'); });
+  const mine = S.channels.filter(c => c.brand_id === D.brand_id), bind = k => ({ value: D[k], oninput: e => { D[k] = e.target.value; changed(); } });
+  m.replaceChildren(head(D.id ? 'Edit post' : 'New post', null, btn('Discard', () => ask('Discard changes?', 'What you wrote here will be lost.', 'Discard', async () => { draft = null; go('overview'); }, true), 'quiet'), btn('Save draft', save('draft')),
+    btn('Publish now', () => { const real = D.channels.map(chan).filter(c => c && !c.demo); ask('Publish now?', S.settings.practice || !real.length ? 'Practice only: nothing will go online.' : `This goes online right away on ${real.map(c => c.name).join(' and ')}.`, 'Publish now', save('now')); }), btn('Schedule', save('schedule'), 'primary', 'cal')),
+    h('div', { class: 'compose' }, h('div', { class: 'stack gap' }, issues,
+      h('section', { class: 'card pad stack' }, h('div', { class: 'row wrap', style: 'align-items:flex-end' }, h('div', { class: 'grow' }, field('Brand', h('select', { value: D.brand_id, onchange: e => { const old = brand(D.brand_id); D.brand_id = +e.target.value; const b = brand(D.brand_id); if (D.hashtags === old.hashtags) D.hashtags = b.hashtags; D.channels = S.channels.filter(c => c.brand_id === b.id && c.status === 'connected').map(c => c.id); render(); } }, S.brands.map(b => h('option', { value: b.id }, b.name))))), h('div', {}, field('Date and time', h('input', { type: 'datetime-local', ...bind('at') })))),
+        h('div', { class: 'stack', style: 'gap:7px' }, h('h3', {}, 'Publish to'), mine.length ? h('div', { class: 'row wrap' }, mine.map(c => h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: D.channels.includes(c.id), disabled: c.status !== 'connected' && !D.channels.includes(c.id), onchange: e => { D.touched = true; D.channels = e.target.checked ? [...D.channels, c.id] : D.channels.filter(i => i !== c.id); changed(); } }), icon(c.kind), c.name))) : h('div', { class: 'note' }, 'No accounts are linked to this brand yet. ', h('a', { href: '#/accounts' }, 'Open accounts')))),
+      h('section', { class: 'card pad stack' }, h('h2', {}, 'Images and video'), media),
+      h('section', { class: 'card pad stack' }, field('Caption', h('textarea', { rows: 8, placeholder: 'What do you want to say?', ...bind('caption') })), field('Hashtags', h('textarea', { rows: 2, ...bind('hashtags') }), count), field('Name for your own reference', h('input', { maxlength: 120, ...bind('title') }), 'Only you see this.'))), h('div', { class: 'prev' }, prev)));
+  drawMedia(); ready = true;
+}
+function studio(D, done) {
+  const X = D.design || (D.design = { headline: '', subtitle: '', points: [], cta: '', style: 'bold', size: 'portrait' }); let slide = 0, total = 1, timer, turnNo = 0, url;
+  const img = h('img', { alt: 'Design preview', hidden: true }), msg = h('div', { class: 'note' }, 'Write a headline to see your design.'), nav = h('div', { class: 'row between' }), pts = h('div', { class: 'stack' }), segs = h('div', { class: 'row wrap between' });
+  const data = () => ({ brand_id: D.brand_id, ...X, points: X.points.filter(p => p.title.trim()) });
+  const show = async () => {
+    const no = ++turnNo; if (!X.headline.trim()) { img.hidden = true; nav.replaceChildren(); msg.hidden = false; msg.className = 'note'; msg.textContent = 'Write a headline to see your design.'; return; }
+    try { const r = await call('POST', `/api/design/preview?slide=${slide}`, data(), true), blob = await r.blob(); if (no !== turnNo) return; total = +r.headers.get('X-Slides'); slide = Math.min(slide, total - 1); if (url) URL.revokeObjectURL(url); img.src = url = URL.createObjectURL(blob); img.hidden = false; msg.hidden = true;
+      nav.replaceChildren(...(total > 1 ? [ibtn('Previous slide', 'left', () => { slide = (slide + total - 1) % total; show(); }), h('span', { class: 'soft num' }, `Slide ${slide + 1} of ${total}`), ibtn('Next slide', 'right', () => { slide = (slide + 1) % total; show(); })] : []));
+    } catch (e) { if (no === turnNo) { msg.hidden = false; msg.className = 'note bad'; msg.textContent = e.message; } }
+  };
+  const later = () => { clearTimeout(timer); timer = setTimeout(show, 280); }, bind = (o, k) => ({ value: o[k], oninput: e => { o[k] = e.target.value; later(); } });
+  const seg = (k, opts) => h('div', { class: 'seg', role: 'group', 'aria-label': k }, opts.map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(X[k] === v), onclick: () => { X[k] = v; draw(); show(); } }, t)));
+  const draw = () => { segs.replaceChildren(seg('style', [['bold', 'Bold'], ['clean', 'Clean'], ['editorial', 'Editorial'], ['night', 'Night']]), seg('size', [['portrait', 'Portrait'], ['square', 'Square']]));
+    pts.replaceChildren(...X.points.map((p, i) => h('div', { class: 'stack note', style: 'gap:8px' }, h('div', { class: 'row' }, h('input', { 'aria-label': `Slide ${i + 1} title`, placeholder: `Slide ${i + 1} title`, maxlength: 120, ...bind(p, 'title') }), ibtn('Remove slide', 'x', () => { X.points.splice(i, 1); draw(); later(); })), h('textarea', { rows: 2, 'aria-label': `Slide ${i + 1} text`, placeholder: 'A sentence or two', ...bind(p, 'text') }))), X.points.length < 8 && h('div', {}, btn('Add a slide', () => { X.points.push({ title: '', text: '' }); draw(); pts.querySelectorAll('input')[X.points.length - 1].focus(); }, 'sm', 'plus'))); };
+  draw();
+  const d = dialog('Design an image', h('div', { class: 'studio' }, h('div', { class: 'stack' }, segs, field('Headline', h('textarea', { rows: 2, maxlength: 200, ...bind(X, 'headline') })), field('Supporting line', h('input', { maxlength: 240, ...bind(X, 'subtitle') })), h('h3', {}, 'Slides'), h('p', { class: 'hint', style: 'margin-top:-10px' }, 'Add slides to make a carousel. Leave empty for a single image.'), pts, field('Call to action', h('input', { maxlength: 80, placeholder: 'Visit us this weekend', ...bind(X, 'cta') }))), h('div', { class: 'out stack' }, msg, img, nav)),
+    [btn('Cancel', () => d.close()), btn('Add to post', act(async () => { D.media.push(...await call('POST', '/api/design', data())); if (!D.title) D.title = X.headline.replaceAll('\n', ' ').slice(0, 120); D.touched = true; done(); d.close(); }), 'primary')], true);
+  show();
+}
+
+/* ---------- brands, accounts, settings ---------- */
+function brands() {
+  return [head('Brands', 'Colours, logo and defaults for each business you post for.', btn('Add brand', () => brandForm(), 'primary', 'plus')), S.brands.length ? h('div', { class: 'brands' }, S.brands.map(b => h('section', { class: 'card' }, h('div', { class: 'band', style: `background:linear-gradient(90deg,${b.primary_color} 78%,${b.accent_color} 78%)` }),
+    h('div', { class: 'pad stack' }, h('div', { class: 'row' }, b.logo && h('img', { class: 'ava', src: `/files/logo/${b.id}?${b.logo}`, alt: '' }), h('div', { class: 'grow' }, h('h2', {}, b.name), h('p', { class: 'soft small' }, b.tagline || 'No tagline'))), h('p', { class: 'small soft' }, `${S.posts.filter(p => p.brand_id === b.id).length} posts · usually at ${b.post_time}`), h('div', { class: 'row soft' }, S.channels.filter(c => c.brand_id === b.id).map(c => icon(c.kind)), h('span', { class: 'grow' }), btn('Edit', () => brandForm(b), 'sm')))))) : h('section', { class: 'card' }, empty('No brands yet', 'Add the business you post for.', btn('Add brand', () => brandForm(), 'primary')))];
+}
+function brandForm(b) {
+  const v = b ? { ...b } : { name: '', tagline: '', website: '', primary_color: '#14532D', accent_color: '#F2B84B', hashtags: '', post_time: '18:00' }, bind = k => ({ value: v[k], oninput: e => { v[k] = e.target.value; } }); let logo;
+  const d = dialog(b ? 'Edit brand' : 'Add brand', [field('Name', h('input', { maxlength: 60, ...bind('name') })), field('Tagline', h('input', { maxlength: 120, ...bind('tagline') })), field('Website', h('input', { type: 'url', placeholder: 'https://', ...bind('website') }), 'Shown at the bottom of your designs.'),
+    h('div', { class: 'row wrap gap' }, field('Main colour', h('input', { type: 'color', ...bind('primary_color') })), field('Accent colour', h('input', { type: 'color', ...bind('accent_color') })), field('Usual posting time', h('input', { type: 'time', ...bind('post_time') }))),
+    field('Logo', h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', onchange: e => { logo = e.target.files[0]; } }), 'PNG with a transparent background works best.'), field('Default hashtags', h('textarea', { rows: 2, ...bind('hashtags') }))],
+    [b && btn('Delete', () => { d.close(); ask('Delete this brand?', `${b.name} and its settings will be removed. Its accounts stay connected.`, 'Delete brand', async () => { await call('DELETE', `/api/brands/${b.id}`); await refresh(true); }, true); }, 'quiet danger'), btn('Cancel', () => d.close()), btn('Save brand', act(async () => { const r = await call(b ? 'PUT' : 'POST', '/api/brands' + (b ? '/' + b.id : ''), v); if (logo) await call('PUT', `/api/brands/${r.id}/logo`, logo); await refresh(); d.close(); }), 'primary')]);
+}
+const ext = (t, u) => h('a', { href: u, target: '_blank', rel: 'noopener' }, t);
+function accounts() {
+  const st = S.settings, app = { app_id: st.meta_app_id, app_secret: '', config_id: st.meta_config_id }, bind = k => ({ value: app[k], oninput: e => { app[k] = e.target.value.trim(); } });
+  const connect = act(async () => { const { url } = await call('POST', '/api/meta/connect'); window.open(url, '_blank', 'noopener'); connecting(); });
+  const real = S.channels.filter(c => !c.demo);
+  const copy = h('div', { class: 'row wrap', style: 'margin-top:8px' }, h('code', {}, S.redirect_uri), btn('Copy', act(async () => { await navigator.clipboard.writeText(S.redirect_uri); toast('Address copied'); }), 'sm'));
+  const setup = h('details', { class: 'card pad', open: !S.meta_ready }, h('summary', { style: 'cursor:pointer;font-weight:620;font-size:16px' }, S.meta_ready ? 'Your Meta app' : 'Set up your own Meta app'), h('p', { class: 'soft', style: 'margin:6px 0 18px' }, 'Meta requires an app for publishing. Yours is free, belongs to you, and is only set up once. It takes about 15 minutes.'),
+    h('ol', { class: 'steps' }, h('li', {}, h('div', {}, h('h3', {}, 'Create the app'), h('p', { class: 'soft' }, 'Open ', ext('Meta for Developers', 'https://developers.facebook.com/apps/'), ', choose Create app, and pick the business type. Add the use cases for managing Pages and for Instagram content.'))),
+      h('li', {}, h('div', {}, h('h3', {}, 'Allow Jdtrix to receive the sign-in'), h('p', { class: 'soft' }, 'In Facebook Login settings, add this address to Valid OAuth Redirect URIs:'), copy)),
+      h('li', {}, h('div', { class: 'stack' }, h('div', {}, h('h3', {}, 'Paste the app details'), h('p', { class: 'soft' }, 'Find them under App settings, Basic. The secret is kept in this computer’s password store.')), h('div', { class: 'row wrap', style: 'align-items:flex-start' }, h('div', { class: 'grow' }, field('App ID', h('input', { inputmode: 'numeric', autocomplete: 'off', ...bind('app_id') }))), h('div', { class: 'grow' }, field('App secret', h('input', { type: 'password', autocomplete: 'new-password', placeholder: S.meta_ready ? 'Saved' : '', ...bind('app_secret') })))), field('Login configuration ID (optional)', h('input', { inputmode: 'numeric', ...bind('config_id') }), 'Only if your app uses Facebook Login for Business.'), h('div', {}, btn('Save app details', act(async () => { await call('PUT', '/api/meta/app', app); toast('App details saved'); await refresh(true); }), 'primary')))),
+      h('li', {}, h('div', {}, h('h3', {}, 'Switch the app to Live'), h('p', { class: 'soft' }, 'While a Meta app is in development mode, only people with a role on it can see its posts. Switch it to Live before you publish for real.')))));
+  return [head('Accounts', 'Connect your own Facebook Pages and Instagram professional accounts.', real.some(c => c.status === 'connected') && btn('Disconnect all', () => ask('Disconnect all accounts?', 'Jdtrix forgets its access to your accounts. Scheduled posts will fail until you connect again.', 'Disconnect', async () => { await call('POST', '/api/meta/disconnect'); await refresh(true); }, true), 'quiet danger'), btn(real.length ? 'Connect again' : 'Connect Facebook and Instagram', connect, 'primary', 'link')),
+    h('div', { class: 'stack gap' }, S.vault_error && h('div', { class: 'note bad' }, S.vault_error),
+      S.channels.length ? h('section', { class: 'card' }, S.channels.map(c => h('div', { class: 'item wrap' }, icon(c.kind), h('div', { class: 'grow' }, h('b', {}, c.name), h('div', { class: 'small soft' }, c.error || (c.kind === 'facebook' ? 'Facebook Page' : 'Instagram account'))), c.demo ? pill(['Sample', '']) : pill(c.status === 'connected' ? ['Connected', 'ok'] : ['Lost access', 'bad']),
+        h('select', { 'aria-label': 'Brand for ' + c.name, style: 'width:200px', value: c.brand_id || '', onchange: act(async e => { try { await call('PUT', `/api/channels/${c.id}/brand`, { brand_id: +e.target.value || null }); } finally { await refresh(true); } }) }, h('option', { value: '' }, 'Choose a brand'), S.brands.map(b => h('option', { value: b.id }, b.name))), btn('Test', act(async () => toast('Working: ' + (await call('POST', `/api/channels/${c.id}/test`)).name)), 'sm')))) : null, setup)];
+}
+function connecting() {
+  const inp = h('input', { placeholder: 'https://localhost:…' }), before = S.events[0]?.id;
+  const d = dialog('Finish signing in on Facebook', [h('p', {}, 'A Facebook tab has opened. Tick every Page and every Instagram account you want to use, including those you connected before. Anything left out loses access.'), h('p', { class: 'soft' }, 'At the end your browser may warn that the localhost page is not private. That page is Jdtrix on this computer: choose Advanced, then Proceed.'), field('If that page does not open, paste its full address here', inp)],
+    [btn('Use pasted address', act(async () => { const r = await call('POST', '/api/meta/finish', { value: inp.value }); toast(`${r.connected} account(s) connected`); await refresh(); d.close(); })), btn('Done', act(async () => { await refresh(); if (S.events[0]?.id !== before) toast('Accounts updated'); d.close(); }), 'primary')]);
+}
+function settings() {
+  const st = S.settings, row = (t, d, b) => h('div', { class: 'item' }, h('div', { class: 'grow' }, h('b', {}, t), h('span', { class: 'small soft' }, d)), b);
+  return [head('Settings'), h('div', { class: 'stack gap', style: 'max-width:780px' }, h('section', { class: 'card' }, h('div', { class: 'top' }, h('h2', {}, 'Publishing')),
+    row('Practice mode', st.practice ? 'On. Nothing goes online.' : 'Off. Posts are published for real.', st.practice ? btn('Go live', goLive, 'primary') : btn('Turn on', act(() => setting({ practice: true })))),
+    row('Pause everything', 'Stops all sending until you resume. Posts that become too late are marked as missed.', btn(st.paused ? 'Resume' : 'Pause', act(() => setting({ paused: !st.paused })))),
+    row('Latest acceptable delay', 'If the computer was off, posts later than this are marked as missed instead of going out.', h('select', { 'aria-label': 'Latest acceptable delay', style: 'width:140px', value: st.late_minutes, onchange: act(e => setting({ late_minutes: +e.target.value })) }, [[30, '30 minutes'], [120, '2 hours'], [360, '6 hours'], [1440, '1 day']].map(([v, t]) => h('option', { value: v }, t))))),
+    h('section', { class: 'card' }, h('div', { class: 'top' }, h('h2', {}, 'Your data')), row('Backup', 'Posts, brands and images in one file. Sign-ins are not included.', h('a', { class: 'btn', href: '/api/backup', download: '' }, 'Download backup')), row('Location', 'Stored only on this computer.', h('code', {}, S.data_dir))),
+    h('p', { class: 'note' }, 'Posts go out only while this computer is on and Jdtrix is running.'))];
+}
+addEventListener('hashchange', () => { render(); $('#main').focus(); scrollTo(0, 0); });
+refresh(true).catch(e => $('#main').replaceChildren(empty('Can’t reach Jdtrix', e.message)));
+setInterval(() => { if (!document.hidden) refresh().catch(() => {}); }, 8000);
