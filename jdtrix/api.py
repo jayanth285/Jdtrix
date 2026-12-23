@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from . import __version__, design
+from .ai import TONES, AIError, Writer
 from .engine import LOCKED, Engine
 from .meta import Meta, MetaError, full_text, problems
 from .store import Store, Vault, VaultError, iso, now, parse
@@ -73,6 +74,15 @@ class SettingsIn(BaseModel):
     late_minutes: int | None = Field(None, ge=5, le=1440)
 
 
+class WriteIn(BaseModel):
+    brand_id: int
+    model: str = Field(min_length=1, max_length=200)
+    topic: str = Field(min_length=3, max_length=1000)
+    tone: str = Field(TONES[0], max_length=30)
+    slides: int = Field(0, ge=0, le=6)
+    language: str = Field("English", min_length=2, max_length=40)
+
+
 class Text(BaseModel):
     value: str = Field(max_length=4000)
 
@@ -113,7 +123,8 @@ border:1px solid #e3e4de;max-width:440px}}h1{{font-size:22px;margin:0 0 8px}}</s
     return app
 
 
-def create_app(store: Store, vault: Vault, meta: Meta, engine: Engine, hosts: set[str]) -> FastAPI:
+def create_app(store: Store, vault: Vault, meta: Meta, engine: Engine, hosts: set[str], writer: Writer | None = None) -> FastAPI:
+    writer = writer or Writer()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, telemetry={"auto_configure": False})
 
     @app.middleware("http")
@@ -133,6 +144,7 @@ def create_app(store: Store, vault: Vault, meta: Meta, engine: Engine, hosts: se
 
     @app.exception_handler(MetaError)
     @app.exception_handler(VaultError)
+    @app.exception_handler(AIError)
     @app.exception_handler(design.DesignError)
     async def known(_, exc):
         return JSONResponse({"detail": str(exc)}, 400)
@@ -350,6 +362,26 @@ def create_app(store: Store, vault: Vault, meta: Meta, engine: Engine, hosts: se
     @app.post("/api/design")
     def design_make(b: DesignIn):
         return [keep_image(im) for im in design.render(spec(b))]
+
+    # ---------------------------------------------------------------- writing help (optional)
+    @app.get("/api/ai")
+    def ai_status():
+        models = writer.models()
+        names, chosen = [m["name"] for m in models or []], store.get("ai_model")
+        return {"running": models is not None, "models": models or [], "model": chosen if chosen in names else (names or [""])[0]}
+
+    @app.post("/api/ai/write")
+    def ai_write(b: WriteIn):
+        brand = need("brands", b.brand_id)
+        out = writer.write(b.model, brand, b.topic.strip(), b.tone, b.slides, b.language.strip())
+        store.set("ai_model", b.model)
+        out["hashtags"] = " ".join(dict.fromkeys((brand["hashtags"] + " " + out["hashtags"]).split()))
+        return out
+
+    @app.post("/api/ai/cancel")
+    def ai_cancel():
+        writer.cancel()
+        return {"ok": True}
 
     # ---------------------------------------------------------------- posts
     def content(b: PostIn) -> tuple[list[dict], list[dict], list[str]]:

@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, level TEXT NOT NULL, message TEXT NOT NULL, post_id INTEGER);
 """
 
-DEFAULTS = {"practice": True, "paused": False, "late_minutes": 120, "meta_app_id": "", "meta_config_id": ""}
+DEFAULTS = {"practice": True, "paused": False, "late_minutes": 120, "meta_app_id": "", "meta_config_id": "", "ai_model": ""}
 
 
 def data_dir() -> Path:

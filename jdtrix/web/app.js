@@ -29,7 +29,7 @@ function icon(n) { const t = document.createElement('template'); t.innerHTML = `
 const btn = (text, onclick, cls = '', ic) => h('button', { type: 'button', class: 'btn ' + cls, onclick }, ic && icon(ic), text);
 const ibtn = (label, ic, onclick, cls = '') => h('button', { type: 'button', class: 'btn icon sm quiet ' + cls, 'aria-label': label, title: label, onclick }, icon(ic));
 const field = (label, input, hint) => h('label', { class: 'f' }, label, input, hint && h('small', {}, hint));
-function toast(text, bad) { const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, text); $('#toasts').append(t); setTimeout(() => t.remove(), bad ? 8000 : 3500); }
+function toast(text, bad) { const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, text); const box = $('#toasts'); box.append(t); if (box.showPopover) { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); } setTimeout(() => t.remove(), bad ? 8000 : 3500); }
 async function call(method, url, data, raw) {
   const o = { method, headers: { 'X-Jdtrix': '1' } };
   if (data instanceof Blob) { o.body = data; o.headers['Content-Type'] = data.type || 'application/octet-stream'; }
@@ -68,13 +68,13 @@ function ask(head, text, yes, fn, danger) {
 }
 
 /* ---------- shell ---------- */
-const VIEWS = { overview: ['Overview', 'home', overview], calendar: ['Calendar', 'cal', calendar], posts: ['Posts', 'posts', posts], brands: ['Brands', 'brand', brands], accounts: ['Accounts', 'link', accounts], activity: ['Activity', 'pulse', activity], settings: ['Settings', 'gear', settings], help: ['Help', 'help', help] };
+const VIEWS = { overview: ['Overview', 'home', overview], design: ['Design', 'wand', designPage], calendar: ['Calendar', 'cal', calendar], posts: ['Posts', 'posts', posts], brands: ['Brands', 'brand', brands], accounts: ['Accounts', 'link', accounts], activity: ['Activity', 'pulse', activity], settings: ['Settings', 'gear', settings], help: ['Help', 'help', help] };
 const route = () => location.hash.slice(2) || 'overview', go = r => { location.hash = '#/' + r; };
 async function refresh(force) {
   const s = await call('GET', '/api/state'), key = JSON.stringify({ ...s, now: 0 });
   S = s;
   const typing = !force && $('#main').contains(document.activeElement) && document.activeElement.matches('input,textarea,select');
-  if ((key !== seen && !typing) || force) { seen = key; if (!$('dialog') && (force || route() !== 'compose')) render(); else shell(); }
+  if ((key !== seen && !typing) || force) { seen = key; if (!$('dialog') && (force || !['compose', 'design'].includes(route()))) render(); else shell(); }
 }
 function shell() {
   const r = route(), bad = S.posts.filter(p => p.status === 'attention').length, lost = S.channels.filter(c => c.status !== 'connected').length;
@@ -161,20 +161,80 @@ function detail(id) {
       h('div', { class: 'row' }, x.url && /^https:\/\/(www\.)?(facebook|instagram)\.com\//.test(x.url) && h('a', { href: x.url, target: '_blank', rel: 'noopener' }, 'View post'),
         ['failed', 'missed', 'simulated'].includes(x.status) && btn(x.status === 'simulated' ? 'Send again' : 'Send now', done(() => call('POST', `/api/deliveries/${x.id}/retry`)), 'sm'))))],
     [btn('Delete', () => { d.close(); ask('Delete this post?', p.deliveries.some(x => x.status === 'published') ? 'It is removed from Jdtrix only. The published post stays online.' : 'The post and its files are removed from this computer. This cannot be undone.', 'Delete post', async () => { await call('DELETE', `/api/posts/${id}`); await refresh(true); }, true); }, 'quiet danger'),
-      btn('Duplicate', done(async () => { await call('POST', `/api/posts/${id}/duplicate`); toast('Copied to drafts'); })), !p.locked && btn(waiting ? 'Edit or reschedule' : 'Edit', () => { d.close(); compose(p); }, 'primary')]);
+      waiting && btn('Change date or time', () => { d.close(); pickWhen(brand(p.brand_id), p.scheduled_at, 'Save new time', async t => { await call('POST', `/api/posts/${id}/move`, { value: t.toISOString() }); toast('Moved to ' + when(t)); await refresh(); }); }, '', 'cal'),
+      btn('Duplicate', done(async () => { await call('POST', `/api/posts/${id}/duplicate`); toast('Copied to drafts'); })), !p.locked && btn('Edit', () => { d.close(); compose(p); }, 'primary')]);
+}
+
+/* ---------- manual or AI ---------- */
+let AI = null, aiJob = null;
+async function checkAI() { AI = await call('GET', '/api/ai'); }
+function aiSetup(again) {
+  const cmd = 'ollama pull llama3.2:3b';
+  return h('div', { class: 'stack' }, h('p', {}, h('b', {}, AI.running ? 'Ollama is running, but it has no model yet.' : 'AI is optional and needs Ollama, a free program that runs AI on this computer.'), ' There is no account or fee, and what you type stays on this computer.'),
+    h('ol', { class: 'steps' }, h('li', {}, h('div', {}, h('h3', {}, 'Install Ollama'), h('p', { class: 'soft' }, 'Download it from ', ext('ollama.com/download', 'https://ollama.com/download'), ', install it and open it.'))),
+      h('li', {}, h('div', {}, h('h3', {}, 'Download a model'), h('p', { class: 'soft' }, 'Open Terminal (or Command Prompt on Windows) and run this. It downloads about 2 GB, once.'), h('div', { class: 'row wrap', style: 'margin-top:8px' }, h('code', {}, cmd), btn('Copy', act(async () => { await navigator.clipboard.writeText(cmd); toast('Command copied'); }), 'sm')), h('p', { class: 'hint', style: 'margin-top:8px' }, 'Larger models write better but need more memory. Any model that can write text works.'))),
+      h('li', {}, h('div', {}, h('h3', {}, 'Come back here'), h('div', { style: 'margin-top:6px' }, btn('Check again', act(async () => { await checkAI(); again(); if (!AI.models.length) toast(AI.running ? 'Ollama is running, but no model was found.' : 'Ollama is not running yet.', true); }), 'primary sm'))))));
+}
+function writeCard(D, apply, images) {
+  const A = D.ai || (D.ai = { on: false, topic: '', tone: 'Friendly', slides: 3, language: 'English', images: true }), box = h('div', { class: 'stack' });
+  const bind = k => ({ value: A[k], oninput: e => { A[k] = e.target.value; D.touched = true; } });
+  const write = async () => {
+    if (A.topic.trim().length < 3) throw new Error('Describe what the post is about first.');
+    const job = aiJob = { D, start: Date.now(), before: D.caption }; draw();
+    try {
+      const out = await call('POST', '/api/ai/write', { brand_id: D.brand_id, model: AI.model, topic: A.topic, tone: A.tone, slides: +A.slides, language: A.language });
+      if (D !== draft && D !== desk) return;      // the post was discarded meanwhile
+      D.touched = true; await apply(out, job); aiJob = null; toast('Written. Check every claim before you publish.'); if (!$('dialog')) render();
+    } finally { if (aiJob === job) aiJob = null; draw(); if (!box.isConnected && ['compose', 'design'].includes(route()) && !$('dialog')) render(); }
+  };
+  const start = act(async () => { if (D.caption?.trim() && D.caption !== A.caption) ask('Replace your caption?', 'The AI will write a new caption over the one you have.', 'Replace it', async () => { write().catch(x => toast(x.message, true)); }); else await write(); });
+  function draw() {
+    const pick = on => { A.on = on; draw(); if (on && !AI) checkAI().then(draw, x => toast(x.message, true)); };
+    const top = h('div', { class: 'row between wrap' }, h('div', {}, h('h2', {}, 'How do you want to create it?'), h('p', { class: 'hint' }, A.on ? 'The AI writes a first version. You edit it before anything is scheduled.' : 'You write everything yourself.')), h('div', { class: 'seg' }, [[false, 'Manual'], [true, 'AI']].map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(A.on === v), onclick: () => pick(v) }, v && icon('wand'), t))));
+    if (!A.on) { box.replaceChildren(top); return; }
+    if (!AI) { box.replaceChildren(top, h('p', { class: 'soft' }, 'Looking for Ollama…')); return; }
+    if (!AI.models.length) { box.replaceChildren(top, aiSetup(draw)); return; }
+    if (aiJob) {
+      const clock = h('span', { class: 'num' }), tick = () => { clock.textContent = `${Math.round((Date.now() - (aiJob?.start || Date.now())) / 1000)} s`; }; tick();
+      const timer = setInterval(() => { clock.isConnected && aiJob ? tick() : clearInterval(timer); }, 1000);
+      box.replaceChildren(top, h('div', { class: 'note row wrap' }, h('span', { class: 'grow' }, aiJob.D === D ? 'Writing on your computer… ' : 'Still writing for the other page… ', clock, h('br'), h('span', { class: 'small soft' }, 'The first time takes longest, often a minute or more, while the model loads.')), btn('Cancel', act(() => call('POST', '/api/ai/cancel')), 'sm'))); return;
+    }
+    const size = n => ` (${(n / 1e9).toFixed(1)} GB)`;
+    box.replaceChildren(top, field('What is it about?', h('textarea', { rows: 3, maxlength: 1000, placeholder: 'For example: our new winter soup menu, served from noon, vegetarian options', ...bind('topic') }), 'Include the facts you want used, such as dates and prices. The AI is told not to make any up.'),
+      h('div', { class: 'row wrap', style: 'align-items:flex-start' }, h('div', { class: 'grow' }, field('Images', h('select', bind('slides'), [[0, 'One image'], [3, 'Carousel, 3 points'], [4, 'Carousel, 4 points'], [5, 'Carousel, 5 points']].map(([v, t]) => h('option', { value: v }, t))))), h('div', { class: 'grow' }, field('Tone', h('select', bind('tone'), ['Friendly', 'Professional', 'Playful', 'Inspiring'].map(t => h('option', { value: t }, t))))),
+        h('div', { class: 'grow' }, field('Caption language', h('input', { maxlength: 40, ...bind('language') }))), h('div', { class: 'grow' }, field('Model', h('select', { value: AI.model, onchange: e => { AI.model = e.target.value; } }, AI.models.map(m => h('option', { value: m.name }, m.name + size(m.size))))))),
+      h('div', { hidden: !images }, h('label', { class: 'row' }, h('input', { type: 'checkbox', checked: A.images, onchange: e => { A.images = e.target.checked; } }), 'Also design the images from the text')), h('div', { class: 'row wrap' }, btn('Write it', start, 'primary', 'wand'), h('span', { class: 'hint' }, 'AI can be wrong. Read everything before you schedule it.')));
+  }
+  draw(); if (A.on && !AI) checkAI().then(draw, () => {});
+  return h('section', { class: 'card pad' }, box);
+}
+const aiDesign = (old, out) => ({ style: 'bold', size: 'portrait', ...old, headline: out.headline, subtitle: out.subtitle, points: out.points, cta: out.cta });
+
+/* ---------- date and time ---------- */
+function pickWhen(b, start, yes, fn) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone, two = local(start).split('T'), today = () => local(Date.now()).slice(0, 10);
+  const date = h('input', { type: 'date', min: today(), value: two[0], oninput: show }), clock = h('input', { type: 'time', value: two[1], oninput: show }), note = h('div', { class: 'note', 'aria-live': 'polite' });
+  const read = () => date.value && clock.value ? new Date(`${date.value}T${clock.value}`) : null;
+  const set = t => { [date.value, clock.value] = local(t).split('T'); show(); }, usual = days => { const t = new Date(), [H, M] = b.post_time.split(':'); t.setDate(t.getDate() + days); t.setHours(H, M, 0, 0); return t; };
+  const go = btn(yes, act(async () => { await fn(read()); d.close(); }), 'primary', 'cal');
+  function show() { const t = read(), ok = t && t > new Date(); go.disabled = !ok; note.className = 'note' + (ok ? '' : ' warn'); note.textContent = ok ? `Goes out ${fmt(t, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })} at ${time(t)} (${zone}).` : t ? 'This time has passed. Choose a later one.' : 'Choose a date and a time.'; }
+  const d = dialog('When should it go out?', [h('div', { class: 'row wrap' }, h('div', { class: 'grow' }, field('Date', date)), h('div', { class: 'grow' }, field('Time', clock))),
+    h('div', { class: 'row wrap' }, btn('In 1 hour', () => set(Date.now() + 36e5), 'sm'), btn('Tomorrow', () => set(usual(1)), 'sm'), btn('In 2 days', () => set(usual(2)), 'sm'), btn('Next week', () => set(usual(7)), 'sm')), note], [btn('Cancel', () => d.close()), go]);
+  show();
 }
 
 /* ---------- composer ---------- */
 function nextTime(b, on) { const [H, M] = b.post_time.split(':'), t = on ? new Date(on) : new Date(); t.setHours(H, M, 0, 0); if (t <= new Date()) on ? t.setTime(Math.ceil((Date.now() + 9e5) / 9e5) * 9e5) : t.setDate(t.getDate() + 1); return t; }
-function compose(p, on) {
+function compose(p, on, seed) {
   if (!S.brands.length) { brandForm(); return; }
   if (draft?.touched) {      // never throw away unsaved work silently
-    if (!p && !on) { route() === 'compose' ? toast('Save or discard this post first.') : go('compose'); return; }
-    ask('Discard unsaved changes?', `“${draft.title || draft.caption.slice(0, 50) || 'Untitled post'}” has not been saved.`, 'Discard and continue', async () => { draft = null; compose(p, on); }, true); return;
+    if (!p && !on && !seed) { route() === 'compose' ? toast('Save or discard this post first.') : go('compose'); return; }
+    ask('Discard unsaved changes?', `“${draft.title || draft.caption.slice(0, 50) || 'Untitled post'}” has not been saved.`, 'Discard and continue', async () => { draft = null; compose(p, on, seed); }, true); return;
   }
-  const b = brand(p?.brand_id || brandFilter) || S.brands[0], ok = b => S.channels.filter(c => c.brand_id === b.id && c.status === 'connected').map(c => c.id);
+  const b = brand(p?.brand_id || seed?.brand_id || brandFilter) || S.brands[0], ok = b => S.channels.filter(c => c.brand_id === b.id && c.status === 'connected').map(c => c.id);
   draft = p ? { id: p.id, brand_id: p.brand_id, title: p.title, caption: p.caption, hashtags: p.hashtags, media: [...p.media], channels: p.channel_ids.filter(i => chan(i)?.brand_id === p.brand_id), at: new Date(p.scheduled_at || 0) > new Date() ? local(p.scheduled_at) : local(nextTime(b)) }
     : { id: null, brand_id: b.id, title: '', caption: '', hashtags: b.hashtags, media: [], channels: ok(b), at: local(nextTime(b, on)) };
+  if (seed) Object.assign(draft, seed, { touched: true });
   draft.net = 'instagram'; draft.slide = 0;
   route() === 'compose' ? render() : go('compose');
 }
@@ -203,18 +263,27 @@ function composer(m) {
     prev.replaceChildren(h('div', { class: 'row between' }, h('h2', {}, 'Preview'), h('div', { class: 'seg' }, ['instagram', 'facebook'].map(k => h('button', { type: 'button', 'aria-pressed': String(D.net === k), onclick: () => { D.net = k; drawPreview(); } }, icon(k), k === 'instagram' ? 'Instagram' : 'Facebook')))),
       h('div', { class: 'phone' }, h('div', { class: 'who' }, b.logo ? h('img', { class: 'ava', src: `/files/logo/${b.id}?${b.logo}`, alt: '' }) : h('span', { class: 'ava', style: `background:${b.primary_color};color:#fff` }, b.name[0]), h('span', {}, ig && c ? c.name.replace('@', '') : c?.name || b.name, !ig && h('small', {}, D.at ? when(D.at) : 'Now'))), ig ? [shot, words] : [words, x && shot]), h('p', { class: 'hint' }, 'The look on Facebook and Instagram can differ slightly.'));
   }
-  const save = action => act(async () => { await call(D.id ? 'PUT' : 'POST', '/api/posts' + (D.id ? '/' + D.id : ''), payload(action)); const at = D.at; draft = null; toast({ draft: 'Draft saved', schedule: 'Scheduled for ' + when(at), now: S.settings.practice ? 'Practice run started' : 'Sending now' }[action]); await refresh(); go(action === 'draft' ? 'posts' : 'overview'); });
+  const store = async action => { await call(D.id ? 'PUT' : 'POST', '/api/posts' + (D.id ? '/' + D.id : ''), payload(action)); const at = D.at; draft = null; toast({ draft: 'Draft saved', schedule: 'Scheduled for ' + when(at), now: S.settings.practice ? 'Practice run started' : 'Sending now' }[action]); await refresh(); go(action === 'draft' ? 'posts' : 'overview'); }, save = action => act(() => store(action));
+  const schedule = act(async () => {
+    const list = await call('POST', '/api/posts/check', payload('draft')); if (list.length) throw new Error(list.join(' '));
+    pickWhen(brand(D.brand_id), D.at || nextTime(brand(D.brand_id)), 'Schedule post', async t => { D.at = local(t); await store('schedule'); });
+  });
   const mine = S.channels.filter(c => c.brand_id === D.brand_id), bind = k => ({ value: D[k], oninput: e => { D[k] = e.target.value; changed(); } });
   m.replaceChildren(head(D.id ? 'Edit post' : 'New post', null, btn('Discard', () => ask('Discard changes?', 'What you wrote here will be lost.', 'Discard', async () => { draft = null; go('overview'); }, true), 'quiet'), btn('Save draft', save('draft')),
-    btn('Publish now', () => { const real = D.channels.map(chan).filter(c => c && !c.demo); ask('Publish now?', S.settings.practice || !real.length ? 'Practice only: nothing will go online.' : `This goes online right away on ${real.map(c => c.name).join(' and ')}.`, 'Publish now', save('now')); }), btn('Schedule', save('schedule'), 'primary', 'cal')),
-    h('div', { class: 'compose' }, h('div', { class: 'stack gap' }, issues,
-      h('section', { class: 'card pad stack' }, h('div', { class: 'row wrap', style: 'align-items:flex-end' }, h('div', { class: 'grow' }, field('Brand', h('select', { value: D.brand_id, onchange: e => { const old = brand(D.brand_id); D.brand_id = +e.target.value; const b = brand(D.brand_id); if (D.hashtags === old.hashtags) D.hashtags = b.hashtags; D.channels = S.channels.filter(c => c.brand_id === b.id && c.status === 'connected').map(c => c.id); render(); } }, S.brands.map(b => h('option', { value: b.id }, b.name))))), h('div', {}, field('Date and time', h('input', { type: 'datetime-local', ...bind('at') })))),
+    btn('Publish now', () => { const real = D.channels.map(chan).filter(c => c && !c.demo); ask('Publish now?', S.settings.practice || !real.length ? 'Practice only: nothing will go online.' : `This goes online right away on ${real.map(c => c.name).join(' and ')}.`, 'Publish now', () => store('now')); }), btn('Schedule…', schedule, 'primary', 'cal')),
+    h('div', { class: 'compose' }, h('div', { class: 'stack gap' }, writeCard(D, async (out, job) => {
+        if (D.caption === job.before) { D.caption = D.ai.caption = out.caption; D.hashtags = out.hashtags; } else toast('Your caption was kept because you changed it.');
+        D.title = out.headline.slice(0, 120); D.design = aiDesign(D.design, out);
+        if (D.ai.images) { const made = await call('POST', '/api/design', { brand_id: D.brand_id, ...D.design }), old = D.ai.media || []; D.media = [...D.media.filter(m => !old.includes(m.id)), ...made]; D.ai.media = made.map(m => m.id); }
+      }, true), issues,
+      h('section', { class: 'card pad stack' }, h('div', { class: 'row wrap', style: 'align-items:flex-end' }, h('div', { class: 'grow' }, field('Brand', h('select', { value: D.brand_id, onchange: e => { const old = brand(D.brand_id); D.brand_id = +e.target.value; const b = brand(D.brand_id); if (D.hashtags === old.hashtags) D.hashtags = b.hashtags; D.channels = S.channels.filter(c => c.brand_id === b.id && c.status === 'connected').map(c => c.id); render(); } }, S.brands.map(b => h('option', { value: b.id }, b.name)))))
+        ),
         h('div', { class: 'stack', style: 'gap:7px' }, h('h3', {}, 'Publish to'), mine.length ? h('div', { class: 'row wrap' }, mine.map(c => h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: D.channels.includes(c.id), disabled: c.status !== 'connected' && !D.channels.includes(c.id), onchange: e => { D.touched = true; D.channels = e.target.checked ? [...D.channels, c.id] : D.channels.filter(i => i !== c.id); changed(); } }), icon(c.kind), c.name))) : h('div', { class: 'note' }, 'No accounts are linked to this brand yet. ', h('a', { href: '#/accounts' }, 'Open accounts')))),
       h('section', { class: 'card pad stack' }, h('h2', {}, 'Images and video'), media),
       h('section', { class: 'card pad stack' }, field('Caption', h('textarea', { rows: 8, placeholder: 'What do you want to say?', ...bind('caption') })), field('Hashtags', h('textarea', { rows: 2, ...bind('hashtags') }), count), field('Name for your own reference', h('input', { maxlength: 120, ...bind('title') }), 'Only you see this.'))), h('div', { class: 'prev' }, prev)));
   drawMedia(); ready = true;
 }
-function studio(D, done) {
+function studioParts(D) {
   const X = D.design || (D.design = { headline: '', subtitle: '', points: [], cta: '', style: 'bold', size: 'portrait' }); let slide = 0, total = 1, timer, turnNo = 0, url;
   const img = h('img', { alt: 'Design preview', hidden: true }), msg = h('div', { class: 'note' }, 'Write a headline to see your design.'), nav = h('div', { class: 'row between' }), pts = h('div', { class: 'stack' }), segs = h('div', { class: 'row wrap between' });
   const data = () => ({ brand_id: D.brand_id, ...X, points: X.points.filter(p => p.title.trim()) });
@@ -228,10 +297,21 @@ function studio(D, done) {
   const seg = (k, opts) => h('div', { class: 'seg', role: 'group', 'aria-label': k }, opts.map(([v, t]) => h('button', { type: 'button', 'aria-pressed': String(X[k] === v), onclick: () => { X[k] = v; draw(); show(); } }, t)));
   const draw = () => { segs.replaceChildren(seg('style', [['bold', 'Bold'], ['clean', 'Clean'], ['editorial', 'Editorial'], ['night', 'Night']]), seg('size', [['portrait', 'Portrait'], ['square', 'Square']]));
     pts.replaceChildren(...X.points.map((p, i) => h('div', { class: 'stack note', style: 'gap:8px' }, h('div', { class: 'row' }, h('input', { 'aria-label': `Slide ${i + 1} title`, placeholder: `Slide ${i + 1} title`, maxlength: 120, ...bind(p, 'title') }), ibtn('Remove slide', 'x', () => { X.points.splice(i, 1); draw(); later(); })), h('textarea', { rows: 2, 'aria-label': `Slide ${i + 1} text`, placeholder: 'A sentence or two', ...bind(p, 'text') }))), X.points.length < 8 && h('div', {}, btn('Add a slide', () => { X.points.push({ title: '', text: '' }); draw(); pts.querySelectorAll('input')[X.points.length - 1].focus(); }, 'sm', 'plus'))); };
-  draw();
-  const d = dialog('Design an image', h('div', { class: 'studio' }, h('div', { class: 'stack' }, segs, field('Headline', h('textarea', { rows: 2, maxlength: 200, ...bind(X, 'headline') })), field('Supporting line', h('input', { maxlength: 240, ...bind(X, 'subtitle') })), h('h3', {}, 'Slides'), h('p', { class: 'hint', style: 'margin-top:-10px' }, 'Add slides to make a carousel. Leave empty for a single image.'), pts, field('Call to action', h('input', { maxlength: 80, placeholder: 'Visit us this weekend', ...bind(X, 'cta') }))), h('div', { class: 'out stack' }, msg, img, nav)),
-    [btn('Cancel', () => d.close()), btn('Add to post', act(async () => { D.media.push(...await call('POST', '/api/design', data())); if (!D.title) D.title = X.headline.replaceAll('\n', ' ').slice(0, 120); D.touched = true; done(); d.close(); }), 'primary')], true);
-  show();
+  draw(); show();
+  const body = h('div', { class: 'studio' }, h('div', { class: 'stack' }, segs, field('Headline', h('textarea', { rows: 2, maxlength: 200, ...bind(X, 'headline') })), field('Supporting line', h('input', { maxlength: 240, ...bind(X, 'subtitle') })), h('h3', {}, 'Slides'), h('p', { class: 'hint', style: 'margin-top:-10px' }, 'Add slides to make a carousel. Leave empty for a single image.'), pts, field('Call to action', h('input', { maxlength: 80, placeholder: 'Visit us this weekend', ...bind(X, 'cta') }))), h('div', { class: 'out stack' }, msg, img, nav));
+  return { X, body, make: () => call('POST', '/api/design', data()) };
+}
+function studio(D, done) {
+  const { X, body, make } = studioParts(D);
+  const d = dialog('Design an image', body, [btn('Cancel', () => d.close()), btn('Add to post', act(async () => { D.media.push(...await make()); if (!D.title) D.title = X.headline.replaceAll('\n', ' ').slice(0, 120); D.touched = true; done(); d.close(); }), 'primary')], true);
+}
+let desk = null;
+function designPage() {
+  if (!brand(desk?.brand_id)) desk = { ...desk, brand_id: S.brands[0].id };
+  const { X, body, make } = studioParts(desk);
+  const save = act(async () => { const made = await make(), name = (X.headline.toLowerCase().match(/[a-z0-9]+/g) || ['design']).join('-').slice(0, 40); made.forEach((m, i) => setTimeout(() => h('a', { href: `/files/media/${m.id}`, download: `${name}-${i + 1}.jpg` }).click(), i * 350)); toast(`Saving ${made.length} image${made.length > 1 ? 's' : ''}`); });
+  const use = act(async () => { const media = await make(); compose(null, null, { brand_id: desk.brand_id, media, ...(desk.caption && { caption: desk.caption }), title: X.headline.replaceAll('\n', ' ').slice(0, 120), channels: S.channels.filter(c => c.brand_id === desk.brand_id && c.status === 'connected').map(c => c.id), hashtags: desk.hashtags || brand(desk.brand_id).hashtags }); });
+  return [head('Design', 'Type your message and pick a style. Your brand’s colours and logo are added for you.', S.brands.length > 1 && h('select', { 'aria-label': 'Brand', style: 'width:auto', value: desk.brand_id, onchange: e => { desk.brand_id = +e.target.value; desk.hashtags = ''; render(); } }, S.brands.map(b => h('option', { value: b.id }, b.name))), btn('Download', save), btn('Use in a post', use, 'primary')), h('div', { class: 'stack gap' }, writeCard(desk, async out => { desk.design = aiDesign(desk.design, out); desk.caption = desk.ai.caption = out.caption; desk.hashtags = out.hashtags; }), h('section', { class: 'card pad' }, body))];
 }
 
 /* ---------- brands, accounts, settings ---------- */
@@ -294,13 +374,16 @@ function help() {
         ['Back in Accounts, choose a brand for each account and click ', b('Test'), '.'], 'Switch the Meta app to Live. Until then, only people with a role on the app can see its posts.')]],
     ['Is it safe?', [p('You sign in on Facebook’s own site, so Jdtrix never sees your password. Facebook sends your browser back to Jdtrix on this computer with a one-time code, and Jdtrix swaps it for access to your Pages.'),
       ul('Access is kept in this computer’s password store, not in a file.', 'Facebook never connects to your computer. Jdtrix makes every connection outwards.', 'Other devices cannot open Jdtrix. Sign in from a browser on this same computer.', 'For Instagram images, Jdtrix first uploads an unpublished photo to your linked Page, because Instagram has to download it from a web address.')]],
-    ['Make a post', [ol(['Click ', b('New post'), ', then choose the brand, the accounts, and the date and time.'], ['Add up to 10 images or one MP4 video. Use the arrows on the images to change their order.'], 'Write the caption and hashtags. The preview updates as you type.', ['Choose ', b('Schedule'), ', ', b('Publish now'), ' or ', b('Save draft'), '.']),
+    ['Make a post', [ol(['Click ', b('New post'), ', then choose the brand and the accounts.'], ['Add up to 10 images or one MP4 video. Use the arrows on the images to change their order.'], 'Write the caption and hashtags. The preview updates as you type.', ['Click ', b('Schedule'), ' to pick the date and time. Or choose ', b('Publish now'), ' or ', b('Save draft'), '.']),
       ul('Instagram always needs an image or a video, and allows 2,200 characters and 30 hashtags.', ['If an image is too tall or wide for Instagram, use the ', b('Fit for Instagram'), ' button on it. Nothing is cropped.'], 'On Instagram, a video is published as a Reel.', 'Images can be up to 30 MB and videos up to 300 MB.')]],
-    ['Design an image', [ol(['In a post, click ', b('Design an image'), '.'], 'Write a headline, then pick a style and a shape.', ['For a carousel, click ', b('Add a slide'), ' for each point.'], ['Click ', b('Add to post'), '.']), p('Colours, logo and website come from the brand. Design text works with Latin letters only; captions can use any language.')]],
-    ['Change, move or delete a post', [ul(['Click a post in ', to('Posts', 'posts'), ' or ', to('Calendar', 'calendar'), ' to open it.'], 'Drag a scheduled post to another day to move it. The time stays the same.', 'A post that has already been sent can’t be edited. Duplicate it to make a new version.', 'Deleting a published post removes it from Jdtrix only. Delete it on Facebook or Instagram as well if you want it gone.')]],
+    ['Design an image', [ol(['Open ', to('Design', 'design'), ', or click ', b('Design an image'), ' inside a post.'], 'Write a headline, then pick a style and a shape.', ['For a carousel, click ', b('Add a slide'), ' for each point.'], ['Click ', b('Use in a post'), ' or ', b('Download'), '. Inside a post, click ', b('Add to post'), '.']), p('Designs use ready-made layouts. They are made on this computer, and nothing is sent anywhere.'), p('Colours, logo and website come from the brand. Design text works with Latin letters only; captions can use any language.')]],
+    ['Manual or AI', [p('Every post can be made in two ways. Switch between them at the top of ', to('Design', 'design'), ' or a new post.'), table([['Manual', 'You write everything. This is the default and needs nothing extra.'], ['AI', 'Describe the post, and the AI writes the headline, slides, caption and hashtags. You then edit them.']]),
+      p('AI needs ', ext('Ollama', 'https://ollama.com/download'), ', a free program that runs on this computer. Choose AI and Jdtrix shows how to set it up.'),
+      ul('What you type stays on this computer. Ollama’s cloud models are not used.', 'It writes text only. The images still come from the ready-made layouts.', 'AI can invent things. Check every claim, date and price before you schedule.', 'The first time takes longest. If it is always slow, use a smaller model.')]],
+    ['Change, move or delete a post', [ul(['Click a post in ', to('Posts', 'posts'), ' or ', to('Calendar', 'calendar'), ' to open it.'], ['To change when it goes out, open it and click ', b('Change date or time'), '. You can also drag it to another day in the calendar.'], 'A post that has already been sent can’t be edited. Duplicate it to make a new version.', 'Deleting a published post removes it from Jdtrix only. Delete it on Facebook or Instagram as well if you want it gone.')]],
     ['What each status means', [table([['Draft', 'Saved, not scheduled.'], ['Scheduled', 'Waiting for its time.'], ['Sending', 'Being sent, or being checked after the connection dropped.'], ['Published', 'Online. Open the post for its link.'], ['Practice run', 'Went through the schedule in practice mode. It was not posted.'], ['Needs attention', 'It failed or was missed on at least one account. Open it to see why and to send it again.']]),
       p('If the connection drops halfway, Jdtrix looks on the account to see whether the post is there. It never sends it again by itself.')]],
-    ['When something goes wrong', [table([['Missed', ['Jdtrix was closed or the computer was off. Posts later than the limit in ', to('Settings', 'settings'), ' are not sent. Open the post and choose Send now.']], ['Lost access', 'Click Connect again and tick every Page and Instagram account.'], ['URL blocked, or invalid redirect', 'The redirect address in your Meta app does not match the one shown above.'], ['No Instagram account appears', 'Make it a professional account, link it to the Page, then connect again.'], ['Others can’t see the post', 'Your Meta app is still in development mode. Switch it to Live.'], ['No password store (Linux)', 'Install and unlock GNOME Keyring or KWallet.'], ['Jdtrix does not open', ['Start it again with ', h('code', {}, 'start.bat'), ' on Windows or ', h('code', {}, './start.sh'), ' on Mac and Linux.']]]),
+    ['When something goes wrong', [table([['Missed', ['Jdtrix was closed or the computer was off. Posts later than the limit in ', to('Settings', 'settings'), ' are not sent. Open the post and choose Send now.']], ['AI is slow or stops', 'Close other programs or choose a smaller model. Make sure Ollama is running.'], ['Lost access', 'Click Connect again and tick every Page and Instagram account.'], ['URL blocked, or invalid redirect', 'The redirect address in your Meta app does not match the one shown above.'], ['No Instagram account appears', 'Make it a professional account, link it to the Page, then connect again.'], ['Others can’t see the post', 'Your Meta app is still in development mode. Switch it to Live.'], ['No password store (Linux)', 'Install and unlock GNOME Keyring or KWallet.'], ['Jdtrix does not open', ['Start it again with ', h('code', {}, 'start.bat'), ' on Windows or ', h('code', {}, './start.sh'), ' on Mac and Linux.']]]),
       p('Still stuck? ', ext('Report a problem', 'https://github.com/jayanth285/Jdtrix/issues'), '. That page is public, so leave out secrets and private details.')]],
     ['Keep it running, back up and update', [ul('Posts go out only while this computer is on, online and awake, and Jdtrix is running. Closing its window stops it.', ['Download a backup in ', to('Settings', 'settings'), '. Sign-ins are not included.'], ['To restore, close Jdtrix and unpack the backup into ', h('code', {}, S.data_dir), '. This replaces what is there.'], ['To update, close Jdtrix, download the latest version from ', ext('GitHub', 'https://github.com/jayanth285/Jdtrix'), ' and start it. Your posts and settings are stored separately, so they stay.'])]]
   ];

@@ -3,7 +3,8 @@
 Design, schedule and publish Facebook and Instagram posts from your own computer.
 
 - **Your accounts.** Sign in with your own Facebook login. Access stays in your computer's password store.
-- **Design studio.** Turn a headline and a few points into branded images and carousels, in four styles.
+- **Design studio.** Turn a headline and a few points into branded images and carousels, in four styles. It uses ready-made layouts.
+- **Manual or AI.** Write everything yourself, or let a free AI model on your own computer write the first version.
 - **Calendar.** See the month, and drag a post to another day.
 - **Several brands.** Each has its own colours, logo, hashtags, posting time and accounts.
 - **Careful publishing.** If the connection drops halfway, Jdtrix looks on the account before doing anything else, so posts don't go out twice.
@@ -32,6 +33,12 @@ Meta only allows publishing through a registered app. You create your own free o
 
 You need a Facebook Page. For Instagram you need a professional account linked to that Page.
 
+## Optional: let AI write the first version
+
+Choose **AI** at the top of a new post. It uses [Ollama](https://ollama.com/download), a free program that runs AI models on your computer, so there is no account, no fee, and your text stays with you. Jdtrix shows the setup steps. In short: install Ollama, then run `ollama pull llama3.2:3b` or pick any other model that writes text.
+
+The AI writes the headline, slides, caption and hashtags; the images come from the design studio. Check what it writes, because AI models can make things up.
+
 ## What it can publish
 
 | | Text | Image | Carousel | Video |
@@ -58,7 +65,7 @@ Posts, images and settings are stored in `%LOCALAPPDATA%\Jdtrix` on Windows, `~/
 .venv/bin/python -m pytest
 ```
 
-The tests use a stand-in for Meta and never go online. The code is small: `store.py` (data and secrets), `meta.py` (Graph API), `engine.py` (publishing loop), `design.py` (images), `api.py` (local API) and `web/` (interface, no build step).
+The tests use a stand-in for Meta and never go online. The code is small: `store.py` (data and secrets), `meta.py` (Graph API), `engine.py` (publishing loop), `ai.py` (optional writing help), `design.py` (images), `api.py` (local API) and `web/` (interface, no build step).
 
 ## Licence
 
